@@ -879,10 +879,15 @@ function start(THREE, A) {
     var rPierGeo = new THREE.CylinderGeometry(0.8, 0.9, 1, 12); rPierGeo.translate(0, -0.5, 0);
     var rPiers = new THREE.InstancedMesh(rPierGeo, pierMat, NRPIER); rPiers.frustumCulled = false; rPiers.count = 0; rPiers.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(rPiers);
     var rPoles = new THREE.InstancedMesh(poleGeo, poleMat, NRLAMP); rPoles.frustumCulled = false; rPoles.count = 0; rPoles.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(rPoles);
+    var rLampF = new Float32Array(NRLAMP);
     var rHalos = makeGlowPoints(NRLAMP + 32, 1.0, P.lampCol, 2); rHalos.renderOrder = 10; scene.add(rHalos);
     var drumGeo = new THREE.CylinderGeometry(0.45, 0.45, 1.0, 16); drumGeo.translate(0, 0.5, 0);
     var drums = new THREE.InstancedMesh(drumGeo, drumMat, NDRUM); drums.frustumCulled = false; drums.count = 0; drums.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(drums);
     // ランプ 1 本のメッシュ（路面・構造・ガードレール）。座標は先頭の点からの相対で、毎フレーム原点相対へ置く
+    function rampFade(dEnd) {                                            // ランプの地上の端まで dEnd m の所の街灯の明るさ。320 m 手前から落として街に溶け込ませる
+        var fe = Math.max(0, Math.min(1, dEnd / 320));
+        return 0.12 + 0.88 * fe * fe * (3 - 2 * fe);
+    }
     function buildRampMesh(R) {
         var n = R.n, pts = R.pts;
         // 各行の外向き（道路から離れる横向き）
@@ -900,7 +905,7 @@ function start(THREE, A) {
         var x0 = R.X[0], y0 = R.Y[0], z0 = R.Z[0];
         function tiltY(k, x) { var pk0 = pts[k]; return pk0.bf ? -pk0.bf * pk0.sbk * x : 0; }   // 横位置 x（外向き）での、本線の傾きによる高さの差
         // 路面: 4 頂点（内側の縁、内側の車線端、外側の車線端、外側の縁）
-        var sp = [], sn = [], ss = [], sl = [], si = [], sr = [], sg = [];
+        var sp = [], sn = [], ss = [], sl = [], si = [], sr = [], sg = [], sf = [];
         var iN = 0; for (var jn = 0; jn < n; jn++) if (pts[jn].r.u <= 0) iN = jn;   // ノーズの行
         var isExit = R.k === 0 || R.k === 3, uNose = R.U[iN];
         if (Q_ICDUMP && isExit) { var arS = []; [95, 58].forEach(function (b) { for (var ja = 0; ja < n; ja++) if (R.U[ja] >= uNose - b) { arS.push(Math.round(pts[ja].r.s)); break; } }); ARROW_LOG.push('k' + R.k + ':' + arS.join('/') + ' nose ' + Math.round(pts[iN].r.s)); }
@@ -915,13 +920,13 @@ function start(THREE, A) {
             for (var q = 0; q < 4; q++) {
                 var yv = R.Y[j] + tiltY(j, offs[q]);                       // 本線と同じ横の傾き（内側の縁は本線の舗装の高さに一致する）
                 sp.push(R.X[j] + OX[j] * offs[q] - x0, yv - y0, R.Z[j] + OZ[j] * offs[q] - z0);
-                sn.push(0, 1, 0); ss.push(R.U[j]); sl.push(offs[q]); sr.push(r.tp, isExit ? 0 : 1, uNose); sg.push(!r.att && pts[j].goreZone ? 1 : 0);
+                sn.push(0, 1, 0); ss.push(R.U[j]); sl.push(offs[q]); sr.push(r.tp, isExit ? 0 : 1, uNose); sg.push(!r.att && pts[j].goreZone ? 1 : 0); sf.push(rampFade(R.U[n - 1] - R.U[j]));
             }
             if (j) for (var q2 = 0; q2 < 3; q2++) { var a0 = (j - 1) * 4 + q2, b0 = j * 4 + q2; si.push(a0, b0, a0 + 1, a0 + 1, b0, b0 + 1); }
         }
         var gS = new THREE.BufferGeometry();
         gS.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); gS.setAttribute('normal', new THREE.Float32BufferAttribute(sn, 3));
-        gS.setAttribute('aSta', new THREE.Float32BufferAttribute(ss, 1)); gS.setAttribute('aLat', new THREE.Float32BufferAttribute(sl, 1)); gS.setAttribute('aRamp', new THREE.Float32BufferAttribute(sr, 3)); gS.setAttribute('aGore', new THREE.Float32BufferAttribute(sg, 1)); gS.setIndex(si);
+        gS.setAttribute('aSta', new THREE.Float32BufferAttribute(ss, 1)); gS.setAttribute('aLat', new THREE.Float32BufferAttribute(sl, 1)); gS.setAttribute('aRamp', new THREE.Float32BufferAttribute(sr, 3)); gS.setAttribute('aGore', new THREE.Float32BufferAttribute(sg, 1)); gS.setAttribute('aRFade', new THREE.Float32BufferAttribute(sf, 1)); gS.setIndex(si);
         // 構造（地覆・床版の側面と下面・箱桁・低い所の擁壁）と、ガードレール（帯）
         var cp = [], cn = [], gp = [], gn = [];
         function quad(arrP, arrN, j, xa, ya, xb, yb, nx, ny) {          // 行 j-1 → j の帯（横位置 x・高さ y は行ごとの関数）
@@ -973,7 +978,8 @@ function start(THREE, A) {
         }
         for (var u2 = 18; u2 < R.U[n - 1]; u2 += 36) {
             var il = idxAtU(R, u2), off = outer[il] + 0.7;
-            lamps.push([R.X[il] + OX[il] * off, R.Y[il] + 0.25 + tiltY(il, off), R.Z[il] + OZ[il] * off, Math.atan2(OZ[il], -OX[il])]);   // 腕（ポールの +x）がランプの方を向く回転
+            var lf = rampFade(R.U[n - 1] - u2);
+            lamps.push([R.X[il] + OX[il] * off, R.Y[il] + 0.25 + tiltY(il, off), R.Z[il] + OZ[il] * off, Math.atan2(OZ[il], -OX[il]), lf]);   // 腕（ポールの +x）がランプの方を向く回転
         }
         // v8: 付属物（ランプの先頭の点からの相対座標で grp に入れる）
         function at(i, off, dy) { return new THREE.Vector3(R.X[i] + OX[i] * off - x0, R.Y[i] + (dy || 0) + tiltY(i, off) - y0, R.Z[i] + OZ[i] * off - z0); }
@@ -1122,7 +1128,8 @@ function start(THREE, A) {
                 var cp = sd * (R.w / 2 - 3.2);                                    // ポールは歩道の車道寄り、腕が車道の側を向く
                 tmpV.set(R.x + R.dx * la + R.dz * cp - O.x, R.y - O.y, R.z + R.dz * la - R.dx * cp - O.z); tmpQr.setFromAxisAngle(yAxis, Math.atan2(-sd * R.dx, -sd * R.dz));
                 tmpM.compose(tmpV, tmpQr, tmpS2.set(0.82, 0.82, 0.82)); grPoles.setMatrixAt(nL2, tmpM);
-                cl[nL2 * 3] = lc[0]; cl[nL2 * 3 + 1] = lc[1]; cl[nL2 * 3 + 2] = lc[2]; nL2++;
+                var gf = 1 - Math.max(0, Math.min(1, (Math.abs(la) - 180) / 200)); gf = 0.1 + 0.9 * gf * gf * (3 - 2 * gf);   // 道路の端へ向けて落とす
+                cl[nL2 * 3] = lc[0] * gf; cl[nL2 * 3 + 1] = lc[1] * gf; cl[nL2 * 3 + 2] = lc[2] * gf; nL2++;
             }
             // 信号: 交差点の 4 隅、高さ 5.5 m。本線 40 秒青・3 秒黄・27 秒赤、細い道はその逆（両方赤の 2 秒をはさむ）
             var t = (timeSec + R.ph) % 70, mainC, crossC;
@@ -1178,7 +1185,7 @@ function start(THREE, A) {
         }
         for (var ph = nP2; ph < phoneMeshes.length; ph++) phoneMeshes[ph].visible = false;
         // 川: 見える川のメッシュを作り、原点相対に置く。両岸の街灯
-        var hb = bankLamps.geometry.attributes.position.array, nB = 0;
+        var hb = bankLamps.geometry.attributes.position.array, hbc = bankLamps.geometry.attributes.aCol.array, nB = 0;
         rivers.forEach(function (R) {
             var near = Math.hypot(R.x - O.x, R.z - O.z) < 4000;
             if (!near) { if (riverMeshes[R.n]) { scene.remove(riverMeshes[R.n]); riverMeshes[R.n].geometry.dispose(); riverMeshes[R.n].material.dispose(); delete riverMeshes[R.n]; } return; }
@@ -1196,10 +1203,12 @@ function start(THREE, A) {
             for (var al = -RIV_HALF + 30; al <= RIV_HALF - 30 && nB < 196; al += 30) for (var sb = -1; sb <= 1; sb += 2) {
                 var bx = R.x + R.dx * al + R.dz * sb * (R.w / 2 + 6), bz = R.z + R.dz * al - R.dx * sb * (R.w / 2 + 6);
                 if (Math.abs(al) < 20) continue;                              // 橋の真下は除く
-                hb[nB * 3] = bx - O.x; hb[nB * 3 + 1] = R.y + 8 - O.y; hb[nB * 3 + 2] = bz - O.z; nB++;
+                var bf = 1 - Math.max(0, Math.min(1, (Math.abs(al) - 300) / 270)); bf = 0.08 + 0.92 * bf * bf * (3 - 2 * bf);   // 水面と同じく端へ向けて落とす（列がぷつりと切れないように）
+                hb[nB * 3] = bx - O.x; hb[nB * 3 + 1] = R.y + 8 - O.y; hb[nB * 3 + 2] = bz - O.z;
+                hbc[nB * 3] = P.lampCol[0] * bf; hbc[nB * 3 + 1] = P.lampCol[1] * bf; hbc[nB * 3 + 2] = P.lampCol[2] * bf; nB++;
             }
         });
-        bankLamps.geometry.setDrawRange(0, nB); bankLamps.geometry.attributes.position.needsUpdate = true;
+        bankLamps.geometry.setDrawRange(0, nB); bankLamps.geometry.attributes.position.needsUpdate = true; bankLamps.geometry.attributes.aCol.needsUpdate = true;
         updateGroads();
     }
     // 線路の鉄橋（下路式の鋼トラス、暗い灰色）: くぐる線が川を渡る所。両側に上弦材・下弦材・垂直材・斜材、両端に橋台
@@ -1427,7 +1436,7 @@ function start(THREE, A) {
                     if (nL >= NRLAMP) return;
                     tmpV.set(lp[0] - O.x, lp[1] - O.y, lp[2] - O.z); tmpQr.setFromAxisAngle(yAxis, lp[3]);
                     tmpM.compose(tmpV, tmpQr, tmpS2.set(1, 0.92, 1)); rPoles.setMatrixAt(nL, tmpM);
-                    tmpV2.copy(LAMP_LOCAL).applyMatrix4(tmpM); hp[nL * 3] = tmpV2.x; hp[nL * 3 + 1] = tmpV2.y; hp[nL * 3 + 2] = tmpV2.z; nL++;
+                    tmpV2.copy(LAMP_LOCAL).applyMatrix4(tmpM); hp[nL * 3] = tmpV2.x; hp[nL * 3 + 1] = tmpV2.y; hp[nL * 3 + 2] = tmpV2.z; rLampF[nL] = lp[4]; nL++;
                 });
                 if (m.nose && (k === 0 || k === 3) && nD < NDRUM - 3) {       // 出口のノーズのクッションドラム（3 個、ノーズから導流帯の方へ 1.1 m おき）
                     var nx = m.nose, tx = nx[0] - nx[5], tz = nx[2] - nx[6], tl = Math.hypot(tx, tz) || 1;
@@ -1464,7 +1473,7 @@ function start(THREE, A) {
         drums.count = nD; drums.instanceMatrix.needsUpdate = true;
         var hc = rHalos.geometry.attributes.aCol.array;
         for (var h = 0; h < nS; h++) {
-            if (h < nL) { hc[h * 3] = P.lampCol[0]; hc[h * 3 + 1] = P.lampCol[1]; hc[h * 3 + 2] = P.lampCol[2]; }
+            if (h < nL) { var lf2 = rLampF[h]; hc[h * 3] = P.lampCol[0] * lf2; hc[h * 3 + 1] = P.lampCol[1] * lf2; hc[h * 3 + 2] = P.lampCol[2] * lf2; }
             else { var red = ((h + t30) % 2) === 0; hc[h * 3] = red ? 1.0 : 0.05; hc[h * 3 + 1] = red ? 0.05 : 0.9; hc[h * 3 + 2] = red ? 0.03 : 0.5; }
         }
         rHalos.geometry.setDrawRange(0, nS); rHalos.geometry.attributes.position.needsUpdate = true; rHalos.geometry.attributes.aCol.needsUpdate = true;
@@ -1506,7 +1515,7 @@ function start(THREE, A) {
     });
     blockMat.defines.LITBLD = 1;
     function addInstAttrs(geo, n) {
-        ['aSeed', 'aType', 'aLit'].forEach(function (k) {
+        ['aSeed', 'aType', 'aLit', 'aXf'].forEach(function (k) {
             geo.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
         });
         // v6: 外壁の基本色（反射率）、最寄りの道路（向き xz・距離・道路の地面からの高さ）、近い街路灯 3 個（建物の原点からの位置と強さ。負 = ナトリウム色）
@@ -1736,6 +1745,22 @@ function start(THREE, A) {
         return false;
     }
     function hallOf(k, side) { for (var i = 0; i < hallList.length; i++) if (hallList[i].k === k && hallList[i].side === side) return hallList[i]; return null; }
+    var SIDE_KEEP = 6000;
+    function chunkNear(ch, lim) {                                         // チャンクの物のどれかが車から lim 以内にあるか
+        var l2 = lim * lim, A = [ch.houses, ch.bldgs, ch.trees, ch.lights];
+        for (var a = 0; a < A.length; a++) for (var i = 0; i < A[a].length; i++) { var o = A[a][i], dx = o.x - O.x, dz = o.z - O.z; if (dx * dx + dz * dz < l2) return true; }
+        return false;
+    }
+    function recheckChunk(ch) {                                           // 生成時に調べた先の道路（clearTo まで）から、いま見えうる道路の先までの離隔を調べ直す
+        var to = sCam + P.viewLen + 50; if (to <= ch.clearTo) return;
+        var f = ch.clearTo - 50;
+        ch.houses = ch.houses.filter(function (o) { return clearOfTrack(o.x, o.z, 0.5 * Math.sqrt(o.w * o.w + o.d * o.d) + 0.4, f, to, 4); });
+        ch.bldgs = ch.bldgs.filter(function (o) { return clearOfTrack(o.x, o.z, o.rad || 0.5 * Math.sqrt(o.w * o.w + o.d * o.d), f, to, 12); });
+        ch.trees = ch.trees.filter(function (o) { return clearOfTrack(o.x, o.z, 0.45 * Math.max(o.sx, o.sz), f, to, 4); });
+        ch.lights = ch.lights.filter(function (o) { return clearOfTrack(o.x, o.z, o.pool ? POOL_R : 0, f, to, 2); });
+        ch.aprons = ch.aprons.filter(function (a) { return ch.bldgs.indexOf(a.owner) >= 0; });   // 外したビルの足元の光だまりも外す
+        ch.clearTo = to;
+    }
     function genChunk(k) {
         var st = k * CHUNK;
         ensureHalls(st);
@@ -1746,7 +1771,7 @@ function start(THREE, A) {
         var th = FS.th, ct = Math.cos(th), sn = Math.sin(th);
         var cx = FS.c.x, cz = FS.c.z;
         var a = track.curveAt(st), R = a !== 0 ? 1 / (Math.abs(a) * curveGain) : 1e9;
-        var ch = { st: st, houses: [], bldgs: [], trees: [], lights: [], aprons: [] };
+        var ch = { st: st, houses: [], bldgs: [], trees: [], lights: [], aprons: [], clearTo: sTo };
         for (var side = -1; side <= 1; side += 2) {
             var r = mulberry32(hashInt(k, side + 3, 5));
             var inner = a * side > 0;
@@ -2015,7 +2040,7 @@ function start(THREE, A) {
                     var p = pos(L + dl, along0 + da);
                     if (bornNear(p[0], p[1]) || nearWheel(p[0], p[1], 0.5 * Math.sqrt(sz * sz + sz2 * sz2)) || !clearOfTrack(p[0], p[1], 0.5 * Math.sqrt(sz * sz + sz2 * sz2), sFrom, sTo, 30)) continue;
                     var o = { x: p[0], z: p[1], yaw: -th + (r() - 0.5) * 0.6, w: sz, h: h, d: sz2, type: cType, lit: 0.2 + r() * 0.4, seed: r() * 100,
-                              wall: pickWall(cType === 0 ? 'office' : 'mansion', r()) };
+                              wall: pickWall(cType === 0 ? 'office' : 'mansion', r()), blk: true };
                     // v8 前: 近接用の作りかどうかは、層ではなく道路からの距離で決める。この街区が残っている間にカメラが通る道路（sFrom〜sTo）への
                     // 最短距離が 750 m 未満の棟は、沿道の棟と同じく近接用（道路の街灯の情報・屋上の部品一式）を持ち、近づくと近接用の材質で描く
                     var rd = roadNearest(o.x, o.z, sFrom, sTo);
@@ -2075,7 +2100,17 @@ function start(THREE, A) {
     function collectDrawn() {
         ensureLines();                                                      // 線路を先に決める（離隔判定に使う）
         var k0 = Math.floor((sCam - SIDE_DROP) / CHUNK), k1 = Math.floor((sCam + SIDE_GEN) / CHUNK);
-        for (var kk in chunkCache) if (+kk < k0) delete chunkCache[kk];
+        // 道のりで SIDE_DROP 後ろになったチャンクも、車から見える距離（街の灯の表示限界）に物が残っている間は捨てずに描く。
+        // 道路が大きく曲がると、道のりでは後ろでも画面の前に来る（ドローンの高さからは、ビルがぷつりと消えるのが見えた）。
+        // 残している間に新しく通る道路とは離隔を調べ直し、ぶつかる物だけ外す。道のりで SIDE_KEEP 後ろでは必ず捨てる
+        var kHard = Math.floor((sCam - SIDE_KEEP) / CHUNK), kKeep = k0;
+        for (var kk in chunkCache) {
+            var kn = +kk; if (kn >= k0) continue;
+            var chO = chunkCache[kk];
+            if (kn < kHard || !chunkNear(chO, SIDE_LIGHT_LEN + 60)) { delete chunkCache[kk]; continue; }
+            recheckChunk(chO);
+            if (kn < kKeep) kKeep = kn;
+        }
         var b0 = Math.floor((sCam - BLOCK_DROP) / BLOCK), b1 = Math.floor((sCam + BLOCK_GEN) / BLOCK), bHard = Math.floor((sCam - BLOCK_KEEP) / BLOCK);
         for (var bb in blockCache) {                                         // 通り過ぎた街区は、見える距離から外れてから捨てる（かたまりごと消えないように）
             var bc = blockCache[bb];
@@ -2084,13 +2119,15 @@ function start(THREE, A) {
         var D = drawn;
         D.parts.length = 0; D.poles.length = 0;
         D.houses.length = D.bldgs.length = D.trees.length = D.lights.length = D.pools.length = D.blocks.length = D.bpts.length = 0;
-        D.trunc = 0; D.tb = { poles: 0, parts: 0, houses: 0, bldgs: 0, trees: 0, lights: 0, pools: 0, blocks: 0, bpts: 0 };
+        D.xf = D.xf || new Map(); D.xf.clear(); D.trunc = 0; D.tb = { poles: 0, parts: 0, houses: 0, bldgs: 0, trees: 0, lights: 0, pools: 0, blocks: 0, bpts: 0 };
         function cut(kind) { D.trunc++; D.tb[kind]++; }
         // 画質の木の本数は、上限で切らずに決定的に間引いて合わせる（High の 1400 本で全部）
         var cxC = O.x, czC = O.z, treeCap = NTREE_MAX, treeFrac = Math.min(1, Q.trees / 1400);
         function near(o, lim) { var dx = o.x - cxC, dz = o.z - czC; return dx * dx + dz * dz < lim * lim; }
         var mLim = SIDE_MESH_LEN + 60, lLim = SIDE_LIGHT_LEN + 60, pLim = POOL_LEN + 60;
-        for (var k = k0; k <= k1; k++) {
+        for (var kq = 0; kq <= k1 - kKeep; kq++) {
+            var k = kq <= k1 - k0 ? k0 + kq : k0 - 1 - (kq - (k1 - k0 + 1));   // 前のチャンクから先に（上限に達したとき、前方ではなく後ろに残したものを切る）
+            if (k < k0 && !chunkCache[k]) continue;                           // 後ろは残っているチャンクだけ（新しく作らない）
             var ch = chunkCache[k] || (chunkCache[k] = genChunk(k));
             ch.houses.forEach(function (o) { if (near(o, mLim)) { if (D.houses.length < NHOUSE) D.houses.push(o); else cut('houses'); } });
             ch.bldgs.forEach(function (o) {
@@ -2118,14 +2155,18 @@ function start(THREE, A) {
             var blk = blockCache[bKeys[bi]];
             blk.bldgs.forEach(function (o) {
                 if (!near(o, bLim)) return;
-                if (o.nearCap && near(o, 1300 * Math.min(2.6, Math.max(1, o.h / 45)))) {   // 近接用の作りが消える距離（高さで伸びる）より外で材質を切り替える                            // 近づいた街区の棟は、沿道の棟と同じ近接用の材質・部品で描く
+                var dO = Math.hypot(o.x - cxC, o.z - czC), xfz = o.nearCap && dO >= 700 && dO < 1250;   // 近接用の棟: 700 m まで近接用の材質、700〜1250 m は両方で描いて画素ごとに入れ替える（シェーダーは 850〜1050 m で入れ替え）
+                if (o.nearCap && dO < 1250) {
                     if (D.bldgs.length < NBLDG) D.bldgs.push(o); else cut('bldgs');
                     if (o.mass) o.mass.forEach(function (m) { if (D.bldgs.length < NBLDG) D.bldgs.push(m); else cut('bldgs'); });
                     if (o.parts && near(o, 760)) o.parts.forEach(function (m) { if (D.parts.length < NPART) D.parts.push(m); else cut('parts'); });
-                    return;
+                    var xv = xfz ? 2 : 1;                                             // 1 = 近接用で描く街区の棟（窓の明るさを遠景用へ寄せる）、2 = さらに遠景用と入れ替える区間
+                    D.xf.set(o, xv); if (o.mass) o.mass.forEach(function (m) { D.xf.set(m, xv); });
+                    if (!xfz) return;
                 }
                 if (D.blocks.length < NBLK) D.blocks.push(o); else cut('blocks');
-                if (o.mass && near(o, 1300)) o.mass.forEach(function (m) { if (D.blocks.length < NBLK) D.blocks.push(m); else cut('blocks'); });
+                if (o.mass) o.mass.forEach(function (m) { if (D.blocks.length < NBLK) D.blocks.push(m); else cut('blocks'); });   // 本体の分節（セットバックの上部・基壇）は本体と同じ距離まで（1300 m で切ると上空から部分が消えて見えた）
+                if (xfz) return;                                                     // 屋上の部品は近接用の側で描いた
                 if (o.parts && near(o, 760)) o.parts.forEach(function (m) { if (D.parts.length < NPART) D.parts.push(m); else cut('parts'); });
             });
             blk.pts.forEach(function (o) { if (near(o, bLim)) { if (D.bpts.length < NBPT) D.bpts.push(o); else cut('bpts'); } });
@@ -2140,14 +2181,14 @@ function start(THREE, A) {
         function inst(mesh, list, attrsGeo, typeOf) {
             var S1 = attrsGeo ? attrsGeo.attributes.aSeed.array : null, T1 = attrsGeo ? attrsGeo.attributes.aType.array : null, L1 = attrsGeo ? attrsGeo.attributes.aLit.array : null;
             var W1 = attrsGeo ? attrsGeo.attributes.aWall.array : null, R1 = attrsGeo ? attrsGeo.attributes.aRoad.array : null;
-            var LA = attrsGeo ? [attrsGeo.attributes.aL0.array, attrsGeo.attributes.aL1.array, attrsGeo.attributes.aL2.array] : null;
+            var LA = attrsGeo ? [attrsGeo.attributes.aL0.array, attrsGeo.attributes.aL1.array, attrsGeo.attributes.aL2.array] : null, X1 = attrsGeo ? attrsGeo.attributes.aXf.array : null;
             for (var i = 0; i < list.length; i++) {
                 var o = list[i];
                 pv.set(o.x - ax, gy + (o.y0 || 0), o.z - az); qt.setFromAxisAngle(yAxis, o.yaw);
                 if (o.sx !== undefined) sv.set(o.sx, o.sy, o.sz); else sv.set(o.w, o.hDraw || o.h, o.d);
                 m4.compose(pv, qt, sv); mesh.setMatrixAt(i, m4);
                 if (S1) {
-                    S1[i] = o.seed; T1[i] = typeOf(o); L1[i] = o.lit;
+                    S1[i] = o.seed; T1[i] = typeOf(o); L1[i] = o.lit; X1[i] = D.xf.get(o) || 0;
                     var wc = o.wall || [0.4, 0.4, 0.4]; W1[i * 4] = wc[0]; W1[i * 4 + 1] = wc[1]; W1[i * 4 + 2] = wc[2]; W1[i * 4 + 3] = o.y0 || 0;
                     var src = o.par || o, ox2 = o.x - src.x, oz2 = o.z - src.z;
                     var rd = src.road || [0, 0, 1e4, 0]; for (var k = 0; k < 4; k++) R1[i * 4 + k] = rd[k];
@@ -2159,10 +2200,10 @@ function start(THREE, A) {
                 }
             }
             mesh.count = list.length; mesh.instanceMatrix.needsUpdate = true;
-            if (attrsGeo) ['aSeed', 'aType', 'aLit', 'aWall', 'aRoad', 'aL0', 'aL1', 'aL2'].forEach(function (a) { attrsGeo.attributes[a].needsUpdate = true; });
+            if (attrsGeo) ['aSeed', 'aType', 'aLit', 'aXf', 'aWall', 'aRoad', 'aL0', 'aL1', 'aL2'].forEach(function (a) { attrsGeo.attributes[a].needsUpdate = true; });
         }
         inst(houseMesh, D.houses, houseGeo, function () { return 1; });
-        inst(bldgMesh, D.bldgs, bldgGeo, function (o) { return o.type; });
+        inst(bldgMesh, D.bldgs, bldgGeo, function (o) { return o.type === 1 && (o.blk || (o.par && o.par.blk)) ? 2 : o.type; });   // 街区の住宅棟（遠景用の種類 1 = マンション）は、近接用の材質では種類 2（マンション）。種類 1 のままだと一軒家の小さな窓になり、近づくと暗くなった
         inst(partMesh, D.parts, partGeo, function (o) { return o.type; });
         inst(treeMesh, D.trees, null);
         inst(blockMesh, D.blocks, blockGeo, function (o) { return o.type; });
@@ -2341,6 +2382,16 @@ function start(THREE, A) {
         }
         return false;
     }
+    // 2 本の線分（中心 (ax, az)・向き (adx, adz)・半長 ah と、b の同じもの）が交わるか（余裕 m だけ長く見る）
+    function segsCross(ax, az, adx, adz, ah, bx, bz, bdx, bdz, bh, m) {
+        var den = adx * bdz - adz * bdx; if (Math.abs(den) < 1e-6) return false;
+        var ex = bx - ax, ez = bz - az, ta = (ex * bdz - ez * bdx) / den, tb = (ex * adz - ez * adx) / den;
+        return Math.abs(ta) < ah + m && Math.abs(tb) < bh + m;
+    }
+    function lineHitsLine(L) {
+        for (var kk in railCache) { var M = railCache[kk]; if (M.par) continue; if (segsCross(L.cx, L.cz, L.dx, L.dz, RAIL_HALF, M.cx, M.cz, M.dx, M.dz, RAIL_HALF, 300)) return true; }
+        return false;
+    }
     function lineHitsRoad(L) {
         for (var i = 0; i < groads.length; i++) {
             var R = groads[i]; if (lineDist(L, R.x, R.z) > GR_HALF + 200 && Math.hypot(L.cx - R.x, L.cz - R.z) > RAIL_HALF + GR_HALF + 200) continue;
@@ -2366,6 +2417,7 @@ function start(THREE, A) {
             if (railInit && lineDist(L, O.x, O.z) < RAIL_FADE + 600) continue;
             if (lineHitsRamp(L)) continue;                                   // v8: ランプと交わる・寄る角度は使わない
             if (lineHitsRoad(L)) continue;                                   // v9: 地上の道路と踏切で交わる角度は使わない
+            if (lineHitsLine(L)) continue;                                   // 別のくぐる線と平面で交差する角度は使わない（上空から電車が交差して見えた）
             // v9 の後: 線路は川を鉄橋で渡ってよい
             alignCross(L);
             if (L.alignScore <= 0 && att < 11) continue;                  // どの位置でも電車が見えない角度なら引き直す
@@ -3040,6 +3092,7 @@ function start(THREE, A) {
         if (railInit && Math.hypot(R.x - O.x, R.z - O.z) < RIV_HALF + BLOCK_FADE + 500) return true;   // 見える範囲の建物を取り除かないように（かたまりごと消える）、カメラから街区の見える距離より遠い川だけ
         function inR(x, z, m) { var ex = x - R.x, ez = z - R.z; return Math.abs(ex * R.dx + ez * R.dz) < RIV_HALF + m && Math.abs(ex * R.dz - ez * R.dx) < R.w / 2 + 10 + m; }
         for (var i = 0; i < icList.length; i++) { var ic = icList[i]; if (!ic.ramps) continue; for (var k = 0; k < 4; k++) { var Rm = ic.ramps[k]; for (var q = 0; q < Rm.n; q += 3) if (inR(Rm.X[q], Rm.Z[q], 4)) return true; } }
+        for (var j = 0; j < rivers.length; j++) { var R2 = rivers[j]; if (segsCross(R.x, R.z, R.dx, R.dz, RIV_HALF, R2.x, R2.z, R2.dx, R2.dz, RIV_HALF, (R.w + R2.w) / 2 + 60)) return true; }   // 川どうしが交わらないように
         return false;
     }
     function purgeForRiver(R) {
